@@ -1,27 +1,14 @@
 /**
- * One sign-in page for everyone: hotel team (Admin / Manager) and guests.
- * After sign-in each person lands in their own area automatically.
+ * One sign-in form for all three roles.
+ *  - Admin / Manager: work email + password
+ *  - Guest: booking reference + last name
+ * The form tells them apart by what is typed in the first box, then sends
+ * each person to their own area.
  */
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  AlertCircle,
-  ArrowLeft,
-  BarChart3,
-  BedDouble,
-  BriefcaseBusiness,
-  ConciergeBell,
-  Eye,
-  EyeOff,
-  Hash,
-  Info,
-  Loader2,
-  Lock,
-  Mail,
-  ShieldCheck,
-  User,
-} from 'lucide-react';
+import { AlertCircle, ArrowLeft, BarChart3, BedDouble, ConciergeBell, Eye, EyeOff, Info, Loader2, Lock, ShieldCheck, User, UserRound } from 'lucide-react';
 import { guestLoginInput, loginInput } from '@hotel/shared';
 import { Logo } from '../components/Logo';
 import { APP_NAME, USE_MOCK } from '../lib/config';
@@ -33,11 +20,10 @@ import '../admin/admin.css';
 import '../admin/admin-extra.css';
 import './signin.css';
 
-type Mode = 'staff' | 'guest';
 const STAFF_SESSION = ['auth', 'session'];
 const GUEST_SESSION = ['guest', 'session'];
 
-/** Only the email is remembered on this device, never a password or token. */
+/** Only the email / reference is remembered on this device, never a password or token. */
 const REMEMBER_KEY = 'hms.remembered-email';
 const readRemembered = () => {
   try {
@@ -46,27 +32,35 @@ const readRemembered = () => {
     return '';
   }
 };
-const saveRemembered = (email: string | null) => {
+const saveRemembered = (value: string | null) => {
   try {
-    if (email) localStorage.setItem(REMEMBER_KEY, email);
+    if (value) localStorage.setItem(REMEMBER_KEY, value);
     else localStorage.removeItem(REMEMBER_KEY);
   } catch {
     /* storage blocked */
   }
 };
 
-export default function SignInPage() {
-  const [params, setParams] = useSearchParams();
-  const from = (useLocation().state as { from?: string } | null)?.from ?? '';
-  const initialMode: Mode = params.get('as') === 'guest' || from.startsWith('/guest') ? 'guest' : 'staff';
-  const [mode, setModeState] = useState<Mode>(initialMode);
-  const setMode = (m: Mode) => {
-    setModeState(m);
-    setParams(m === 'guest' ? { as: 'guest' } : {}, { replace: true });
-  };
+/** Anything with an @ is a staff email; everything else is treated as a booking reference. */
+const isGuestId = (v: string) => v.trim() !== '' && !v.includes('@');
 
+export default function SignInPage() {
+  const from = (useLocation().state as { from?: string } | null)?.from ?? '';
+  const qc = useQueryClient();
+  const navigate = useNavigate();
   const staff = useQuery({ queryKey: STAFF_SESSION, queryFn: authService.getSession, staleTime: Infinity });
   const guest = useQuery({ queryKey: GUEST_SESSION, queryFn: guestPortal.getSession, staleTime: Infinity });
+  const demoGuest = useQuery({ queryKey: ['guest', 'demo-credentials'], queryFn: guestPortal.demoCredentials, enabled: USE_MOCK });
+
+  const remembered = readRemembered();
+  const [identifier, setIdentifier] = useState(remembered);
+  const [secret, setSecret] = useState('');
+  const [remember, setRemember] = useState(Boolean(remembered));
+  const [showSecret, setShowSecret] = useState(false);
+  const [capsLock, setCapsLock] = useState(false);
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [message, setMessage] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     document.title = `Sign in · ${APP_NAME}`;
@@ -75,6 +69,54 @@ export default function SignInPage() {
   // Already signed in: go straight to the right area.
   if (staff.data) return <Navigate to={from.startsWith('/admin') ? from : '/admin'} replace />;
   if (guest.data) return <Navigate to={from.startsWith('/guest') ? from : '/guest'} replace />;
+
+  const asGuest = isGuestId(identifier);
+  const checkCaps = (e: KeyboardEvent<HTMLInputElement>) => setCapsLock(e.getModifierState('CapsLock'));
+
+  const demos = [
+    ...DEMO_ACCOUNTS.map((a) => ({ key: a.id, role: a.role === 'ADMIN' ? 'Admin' : 'Manager', id: a.email, secret: a.password })),
+    ...(demoGuest.data ? [{ key: 'guest', role: 'Guest', id: demoGuest.data.reference, secret: demoGuest.data.lastName }] : []),
+  ];
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setMessage(null);
+
+    if (asGuest) {
+      const r = validate(guestLoginInput, { reference: identifier, lastName: secret, remember });
+      if (!r.ok) return setErrors({ identifier: r.errors.reference ?? '', secret: r.errors.lastName ?? '' });
+      setErrors({});
+      setBusy(true);
+      try {
+        const s = await guestPortal.login(r.data);
+        qc.setQueryData(GUEST_SESSION, s);
+        saveRemembered(remember ? r.data.reference : null);
+        navigate(from.startsWith('/guest') ? from : '/guest', { replace: true });
+      } catch (err) {
+        setMessage({ kind: 'error', text: errorInfo(err).message });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    const r = validate(loginInput, { email: identifier, password: secret, remember });
+    if (!r.ok) return setErrors({ identifier: r.errors.email ? 'Enter your work email or booking reference' : '', secret: r.errors.password ?? '' });
+    setErrors({});
+    setBusy(true);
+    try {
+      const session = await authService.login(r.data);
+      qc.removeQueries({ queryKey: ['admin'] });
+      qc.setQueryData(STAFF_SESSION, session);
+      saveRemembered(remember ? r.data.email : null);
+      navigate(from.startsWith('/admin') ? from : '/admin', { replace: true });
+    } catch (err) {
+      setMessage({ kind: 'error', text: errorInfo(err).message });
+      setSecret('');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div className="auth">
@@ -119,27 +161,129 @@ export default function SignInPage() {
           </div>
           <header className="auth__header">
             <h1>Sign in</h1>
-            <p>Choose how you use {APP_NAME}.</p>
+            <p>Hotel team and guests sign in here.</p>
           </header>
 
-          <div className="who" role="tablist" aria-label="I am">
-            <button role="tab" aria-selected={mode === 'staff'} onClick={() => setMode('staff')}>
-              <BriefcaseBusiness size={18} />
-              <span>
-                <b>Hotel team</b>
-                <small>Admin or manager</small>
-              </span>
-            </button>
-            <button role="tab" aria-selected={mode === 'guest'} onClick={() => setMode('guest')}>
-              <User size={18} />
-              <span>
-                <b>Guest</b>
-                <small>Staying with us</small>
-              </span>
-            </button>
-          </div>
+          {USE_MOCK && (
+            <div className="auth__demo">
+              <Info size={18} />
+              <div>
+                <strong>Demo accounts</strong> — tap one to fill it in:
+                <div className="demo-accounts demo-accounts--3">
+                  {demos.map((d) => (
+                    <button
+                      key={d.key}
+                      type="button"
+                      className="demo-account"
+                      onClick={() => {
+                        setIdentifier(d.id);
+                        setSecret(d.secret);
+                        setErrors({});
+                        setMessage(null);
+                      }}
+                    >
+                      <b>{d.role}</b>
+                      <code title={d.id}>{d.id}</code>
+                      <code title={d.secret}>{d.secret}</code>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
-          {mode === 'staff' ? <StaffForm from={from} onGuest={() => setMode('guest')} /> : <GuestForm from={from} />}
+          {message && (
+            <div className={`alert alert--${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
+              {message.kind === 'error' ? <AlertCircle size={18} /> : <Info size={18} />} {message.text}
+            </div>
+          )}
+
+          <form className="form" onSubmit={submit} noValidate>
+            <div className={`field${errors.identifier ? ' field--error' : ''}`}>
+              <label className="field__label" htmlFor="identifier">
+                Email or booking reference
+              </label>
+              <div className="input-icon">
+                <UserRound size={18} aria-hidden="true" />
+                <input
+                  id="identifier"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="you@hotel.com or HMS-7KQ2PA"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  aria-invalid={!!errors.identifier}
+                  autoFocus={!remembered}
+                />
+              </div>
+              {errors.identifier ? (
+                <span className="field__error">{errors.identifier}</span>
+              ) : (
+                <span className="field__hint">Staff: work email · Guests: reference from your booking confirmation</span>
+              )}
+            </div>
+
+            <div className={`field${errors.secret ? ' field--error' : ''}`}>
+              <div className="field__row">
+                <label className="field__label" htmlFor="secret">
+                  {asGuest ? 'Last name' : 'Password'}
+                </label>
+                {!asGuest && (
+                  <button type="button" className="link-btn" onClick={() => setMessage({ kind: 'info', text: 'Ask your administrator to reset your password.' })}>
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <div className="input-icon">
+                {asGuest ? <User size={18} aria-hidden="true" /> : <Lock size={18} aria-hidden="true" />}
+                <input
+                  id="secret"
+                  type={asGuest || showSecret ? 'text' : 'password'}
+                  autoComplete={asGuest ? 'family-name' : 'current-password'}
+                  placeholder={asGuest ? 'As on your booking' : 'Enter your password'}
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  onKeyUp={checkCaps}
+                  onKeyDown={checkCaps}
+                  aria-invalid={!!errors.secret}
+                  autoFocus={!!remembered}
+                />
+                {!asGuest && (
+                  <button
+                    type="button"
+                    className="input-icon__toggle"
+                    onClick={() => setShowSecret((s) => !s)}
+                    aria-label={showSecret ? 'Hide password' : 'Show password'}
+                    aria-pressed={showSecret}
+                    title={showSecret ? 'Hide password' : 'Show password'}
+                  >
+                    {showSecret ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                )}
+              </div>
+              {errors.secret ? (
+                <span className="field__error">{errors.secret}</span>
+              ) : (
+                !asGuest && capsLock && <span className="field__hint field__hint--warn">Caps Lock is on</span>
+              )}
+            </div>
+
+            <label className="checkbox">
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+              Remember me on this device
+            </label>
+
+            <button className="btn btn--primary btn--lg btn--block" type="submit" disabled={busy}>
+              {busy ? (
+                <>
+                  <Loader2 size={18} className="spin" /> Signing in…
+                </>
+              ) : (
+                'Sign in'
+              )}
+            </button>
+          </form>
 
           <p className="auth__footer">
             <ShieldCheck size={14} /> Secure sign-in · auto sign-out when idle
@@ -150,264 +294,5 @@ export default function SignInPage() {
         </div>
       </main>
     </div>
-  );
-}
-
-/* ---------------- Hotel team ---------------- */
-
-function StaffForm({ from, onGuest }: { from: string; onGuest: () => void }) {
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-  const remembered = readRemembered();
-  const [email, setEmail] = useState(remembered);
-  const [password, setPassword] = useState('');
-  const [remember, setRemember] = useState(Boolean(remembered));
-  const [showPassword, setShowPassword] = useState(false);
-  const [capsLock, setCapsLock] = useState(false);
-  const [errors, setErrors] = useState<FieldErrors>({});
-  const [message, setMessage] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const checkCaps = (e: KeyboardEvent<HTMLInputElement>) => setCapsLock(e.getModifierState('CapsLock'));
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    const r = validate(loginInput, { email, password, remember });
-    if (!r.ok) return setErrors(r.errors);
-    setErrors({});
-    setMessage(null);
-    setBusy(true);
-    try {
-      const session = await authService.login(r.data);
-      qc.removeQueries({ queryKey: ['admin'] });
-      qc.setQueryData(STAFF_SESSION, session);
-      saveRemembered(remember ? r.data.email : null);
-      navigate(from.startsWith('/admin') ? from : '/admin', { replace: true });
-    } catch (err) {
-      setMessage({ kind: 'error', text: errorInfo(err).message });
-      setPassword('');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      {USE_MOCK && (
-        <div className="auth__demo">
-          <Info size={18} />
-          <div>
-            <strong>Demo accounts</strong> — tap one to fill it in:
-            <div className="demo-accounts">
-              {DEMO_ACCOUNTS.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className="demo-account"
-                  onClick={() => {
-                    setEmail(a.email);
-                    setPassword(a.password);
-                    setErrors({});
-                    setMessage(null);
-                  }}
-                >
-                  <b>{a.role === 'ADMIN' ? 'Admin' : 'Manager'}</b>
-                  <code>{a.email}</code>
-                  <code>{a.password}</code>
-                </button>
-              ))}
-            </div>
-            <button type="button" className="link-btn" onClick={onGuest}>
-              Try as a guest instead
-            </button>
-          </div>
-        </div>
-      )}
-
-      {message && (
-        <div className={`alert alert--${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
-          {message.kind === 'error' ? <AlertCircle size={18} /> : <Info size={18} />} {message.text}
-        </div>
-      )}
-
-      <form className="form" onSubmit={submit} noValidate>
-        <div className={`field${errors.email ? ' field--error' : ''}`}>
-          <label className="field__label" htmlFor="email">
-            Work email
-          </label>
-          <div className="input-icon">
-            <Mail size={18} aria-hidden="true" />
-            <input
-              id="email"
-              type="email"
-              autoComplete="username"
-              placeholder="you@hotel.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              aria-invalid={!!errors.email}
-              autoFocus={!remembered}
-            />
-          </div>
-          {errors.email && <span className="field__error">{errors.email}</span>}
-        </div>
-
-        <div className={`field${errors.password ? ' field--error' : ''}`}>
-          <div className="field__row">
-            <label className="field__label" htmlFor="password">
-              Password
-            </label>
-            <button type="button" className="link-btn" onClick={() => setMessage({ kind: 'info', text: 'Ask your administrator to reset your password.' })}>
-              Forgot password?
-            </button>
-          </div>
-          <div className="input-icon">
-            <Lock size={18} aria-hidden="true" />
-            <input
-              id="password"
-              type={showPassword ? 'text' : 'password'}
-              autoComplete="current-password"
-              placeholder="Enter your password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              onKeyUp={checkCaps}
-              onKeyDown={checkCaps}
-              aria-invalid={!!errors.password}
-              autoFocus={!!remembered}
-            />
-            <button
-              type="button"
-              className="input-icon__toggle"
-              onClick={() => setShowPassword((s) => !s)}
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
-              aria-pressed={showPassword}
-              title={showPassword ? 'Hide password' : 'Show password'}
-            >
-              {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-            </button>
-          </div>
-          {errors.password ? (
-            <span className="field__error">{errors.password}</span>
-          ) : (
-            capsLock && <span className="field__hint field__hint--warn">Caps Lock is on</span>
-          )}
-        </div>
-
-        <label className="checkbox">
-          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-          Remember me on this device
-        </label>
-
-        <button className="btn btn--primary btn--lg btn--block" type="submit" disabled={busy}>
-          {busy ? (
-            <>
-              <Loader2 size={18} className="spin" /> Signing in…
-            </>
-          ) : (
-            'Sign in'
-          )}
-        </button>
-      </form>
-    </>
-  );
-}
-
-/* ---------------- Guest ---------------- */
-
-function GuestForm({ from }: { from: string }) {
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-  const demo = useQuery({ queryKey: ['guest', 'demo-credentials'], queryFn: guestPortal.demoCredentials, enabled: USE_MOCK });
-  const [reference, setReference] = useState('');
-  const [lastName, setLastName] = useState('');
-  const [remember, setRemember] = useState(true);
-  const [errors, setErrors] = useState<FieldErrors>({});
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    const r = validate(guestLoginInput, { reference, lastName, remember });
-    if (!r.ok) return setErrors(r.errors);
-    setErrors({});
-    setMessage('');
-    setBusy(true);
-    try {
-      const s = await guestPortal.login(r.data);
-      qc.setQueryData(GUEST_SESSION, s);
-      navigate(from.startsWith('/guest') ? from : '/guest', { replace: true });
-    } catch (err) {
-      setMessage(errorInfo(err).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      {USE_MOCK && demo.data && (
-        <div className="auth__demo">
-          <Info size={18} />
-          <div>
-            <strong>Demo guest</strong> (checked in now)
-            <div className="demo-accounts demo-accounts--one">
-              <button
-                type="button"
-                className="demo-account"
-                onClick={() => {
-                  setReference(demo.data!.reference);
-                  setLastName(demo.data!.lastName);
-                  setErrors({});
-                  setMessage('');
-                }}
-              >
-                <b>Guest</b>
-                <code>{demo.data.reference}</code>
-                <code>{demo.data.lastName}</code>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {message && (
-        <div className="alert alert--error" role="alert">
-          <AlertCircle size={18} /> {message}
-        </div>
-      )}
-
-      <form className="form" onSubmit={submit} noValidate>
-        <div className={`field${errors.reference ? ' field--error' : ''}`}>
-          <label className="field__label" htmlFor="ref">
-            Booking reference
-          </label>
-          <div className="input-icon">
-            <Hash size={18} aria-hidden="true" />
-            <input id="ref" autoCapitalize="characters" autoComplete="off" placeholder="HMS-7KQ2PA" value={reference} onChange={(e) => setReference(e.target.value)} autoFocus />
-          </div>
-          {errors.reference ? <span className="field__error">{errors.reference}</span> : <span className="field__hint">On your booking confirmation</span>}
-        </div>
-        <div className={`field${errors.lastName ? ' field--error' : ''}`}>
-          <label className="field__label" htmlFor="ln">
-            Last name
-          </label>
-          <div className="input-icon">
-            <User size={18} aria-hidden="true" />
-            <input id="ln" autoComplete="family-name" placeholder="As on the booking" value={lastName} onChange={(e) => setLastName(e.target.value)} />
-          </div>
-          {errors.lastName && <span className="field__error">{errors.lastName}</span>}
-        </div>
-        <label className="checkbox">
-          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Keep me signed in on this phone
-        </label>
-        <button className="btn btn--primary btn--lg btn--block" disabled={busy}>
-          {busy ? (
-            <>
-              <Loader2 size={18} className="spin" /> Opening your stay…
-            </>
-          ) : (
-            'Sign in'
-          )}
-        </button>
-      </form>
-    </>
   );
 }
