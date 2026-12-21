@@ -1,0 +1,44 @@
+/* "I am…" switch on the shared sign-in page */
+.who {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  padding: 4px;
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+.who button {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.who button span {
+  display: grid;
+  line-height: 1.2;
+}
+.who button b {
+  font-size: 0.925rem;
+}
+.who button small {
+  font-size: 0.75rem;
+}
+.who button[aria-selected='true'] {
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+}
+.who button[aria-selected='true'] > svg {
+  color: var(--primary);
+}
+.demo-accounts--one {
+  grid-template-columns: 1fr;
+}

@@ -1,0 +1,130 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum StaffRole {
+  ADMIN
+  MANAGER
+}
+
+enum RoomStatus {
+  AVAILABLE
+  OCCUPIED
+  CLEANING
+  MAINTENANCE
+  OUT_OF_SERVICE
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CHECKED_IN
+  CHECKED_OUT
+  CANCELLED
+}
+
+enum BookingSource {
+  WEBSITE
+  PHONE
+  WALK_IN
+  EMAIL
+}
+
+model Staff {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         StaffRole
+  active       Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  sessions     Session[]
+}
+
+/// Server-side login session. The browser holds only a random token in an
+/// httpOnly cookie; we store its SHA-256 hash, never the token itself.
+model Session {
+  id         String   @id // sha256(token), hex
+  staffId    String   @db.Uuid
+  staff      Staff    @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  csrfToken  String
+  userAgent  String   @default("")
+  ip         String   @default("")
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  expiresAt  DateTime
+
+  @@index([staffId])
+  @@index([expiresAt])
+}
+
+model RoomType {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String   @default("")
+  priceCents  Int
+  capacity    Int
+  amenities   String[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  rooms       Room[]
+}
+
+model Room {
+  id         String     @id @default(uuid()) @db.Uuid
+  number     String     @unique
+  floor      Int
+  status     RoomStatus @default(AVAILABLE)
+  notes      String     @default("")
+  roomTypeId String     @db.Uuid
+  roomType   RoomType   @relation(fields: [roomTypeId], references: [id], onDelete: Restrict)
+  bookings   Booking[]
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  @@index([roomTypeId])
+}
+
+model Guest {
+  id        String    @id @default(uuid()) @db.Uuid
+  firstName String
+  lastName  String
+  email     String    @unique
+  phone     String    @default("")
+  notes     String    @default("")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  bookings  Booking[]
+
+  @@index([lastName])
+}
+
+model Booking {
+  id         String        @id @default(uuid()) @db.Uuid
+  reference  String        @unique
+  status     BookingStatus @default(PENDING)
+  source     BookingSource
+  checkIn    DateTime      @db.Date
+  checkOut   DateTime      @db.Date
+  adults     Int
+  children   Int           @default(0)
+  totalCents Int
+  notes      String        @default("")
+  guestId    String        @db.Uuid
+  guest      Guest         @relation(fields: [guestId], references: [id], onDelete: Restrict)
+  roomId     String        @db.Uuid
+  room       Room          @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  @@index([roomId, checkIn, checkOut])
+  @@index([guestId])
+  @@index([status])
+}
